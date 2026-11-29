@@ -7,7 +7,7 @@ require (
 	github.com/charmbracelet/bubbles v0.21.1-0.20250623103423-23b8fd6302d7
 	github.com/charmbracelet/huh v1.0.0
 	github.com/creack/pty v1.1.24
-	github.com/spf13/pflag v1.0.6
+	github.com/spf13/pflag v1.1.0
 	golang.org/x/term v0.41.0
 )
 
