@@ -1107,6 +1107,161 @@ func TestCdWithRepoFlagFromWorkspaceRoot(t *testing.T) {
 	}
 }
 
+func TestCdFindsNamedWorktreeAcrossWorkspaceRepos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+
+	const branch = "feat/cd-workspace-search"
+	if _, err := runWW(t, ws.RootDir, "create", branch, "--repo", "repo2"); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runWWSplit(t, ws.RootDir, "cd", branch)
+	if err != nil {
+		t.Fatalf("ww cd from workspace root: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != workspaceWorktreePath(ws.RootDir, "repo2", branch) {
+		t.Fatalf("ww cd stdout = %q, want %q", stdout, workspaceWorktreePath(ws.RootDir, "repo2", branch)+"\n")
+	}
+	if strings.TrimSpace(stderr) != "" {
+		t.Fatalf("ww cd stderr should be empty, got: %s", stderr)
+	}
+}
+
+func TestCdReportsAmbiguousNamedWorktreeAcrossWorkspaceRepos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+	const branch = "feat/cd-workspace-duplicate"
+	for _, repoName := range []string{"repo1", "repo2"} {
+		if _, err := runWW(t, ws.RootDir, "create", branch, "--repo", repoName); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stdout, stderr, err := runWWSplit(t, ws.RepoDirs[0], "cd", branch)
+	if err == nil {
+		t.Fatalf("ww cd from a matching repository unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("ambiguous ww cd stdout should be empty, got: %s", stdout)
+	}
+	for _, want := range []string{"ambiguous", "repo1, repo2", "ww cd --repo <repo>"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("ambiguous ww cd stderr %q should contain %q", stderr, want)
+		}
+	}
+}
+
+func TestCdMissingNamedWorktreeAcrossWorkspaceRepos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+	const branch = "feat/cd-workspace-missing"
+
+	stdout, stderr, err := runWWSplit(t, ws.RootDir, "cd", branch)
+	if err == nil {
+		t.Fatalf("ww cd for missing branch unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("missing-branch ww cd stdout should be empty, got: %s", stdout)
+	}
+	if !strings.Contains(stderr, `no worktree found for branch "`+branch+`"`) {
+		t.Fatalf("missing-branch ww cd stderr = %q, want branch-not-found error", stderr)
+	}
+}
+
+func TestCdReturnsWorkspaceRepoLookupErrorsWithRepoContext(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+	writeConfig(t, ws.RepoDirs[0], "invalid = [")
+
+	stdout, stderr, err := runWWSplit(t, ws.RootDir, "cd", "feat/cd-workspace-config-error")
+	if err == nil {
+		t.Fatalf("ww cd unexpectedly succeeded with an invalid repository config\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("failed ww cd stdout should be empty, got: %s", stdout)
+	}
+	if !strings.Contains(stderr, `repository "repo1"`) {
+		t.Fatalf("ww cd error should identify repo1, got: %s", stderr)
+	}
+}
+
+func TestCdNoArgFromNonGitWorkspaceRootStillRequiresRepoSelection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+
+	stdout, stderr, err := runWWSplit(t, ws.RootDir, "cd")
+	if err == nil {
+		t.Fatalf("ww cd without a branch unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("failed ww cd stdout should be empty, got: %s", stdout)
+	}
+	if !strings.Contains(stderr, "repo selection is not supported from a non-git workspace root") {
+		t.Fatalf("ww cd without a branch error = %q, want existing repo-selection error", stderr)
+	}
+}
+
+func TestCdJSONFindsNamedWorktreeAcrossWorkspaceRepos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+	const branch = "feat/cd-workspace-json"
+	if _, err := runWW(t, ws.RootDir, "create", branch, "--repo", "repo2"); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runWWSplit(t, ws.RootDir, "cd", "--json", branch)
+	if err != nil {
+		t.Fatalf("ww cd --json from workspace root: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
+		t.Fatalf("ww cd --json returned invalid JSON: %v\n%s", err, stdout)
+	}
+	if got["path"] != workspaceWorktreePath(ws.RootDir, "repo2", branch) {
+		t.Errorf("json path = %v, want %q", got["path"], workspaceWorktreePath(ws.RootDir, "repo2", branch))
+	}
+	if got["branch"] != branch {
+		t.Errorf("json branch = %v, want %q", got["branch"], branch)
+	}
+	if got["repo"] != "repo2" {
+		t.Errorf("json repo = %v, want repo2", got["repo"])
+	}
+	if strings.TrimSpace(stderr) != "" {
+		t.Errorf("ww cd --json stderr should be empty, got: %s", stderr)
+	}
+}
+
 func TestCdFindsJustCreatedWorktreeFromGitBackedWorkspaceRoot(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping: integration test")

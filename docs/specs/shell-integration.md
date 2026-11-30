@@ -31,7 +31,7 @@ Phase 3 shell integration adds explicit path-printing interfaces for shell navig
 - Resolves the registered Git worktree for the specified branch.
 - In single-repository mode, searches the current repository.
 - In workspace mode, when `--repo` is omitted, searches every detected workspace repository before deciding the result. Independent clones under `.worktrees/` are outside this lookup.
-- If exactly one workspace repository contains the branch, returns that worktree path.
+- If exactly one workspace repository contains the branch, returns that worktree path. With `--json`, returns the matching `ww list` entry and computes its status only after the unique repository is known.
 - If multiple workspace repositories contain the branch, exits non-zero with an ambiguity error that lists the matching repository names and suggests `ww cd --repo <repo> <branch>`.
 - If `--repo <name>` is supplied, searches only the selected repository using the existing workspace-repo selection rules.
 - `refs/heads/<branch>` and `<branch>` are treated as the same branch name.

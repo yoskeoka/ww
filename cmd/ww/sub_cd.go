@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
 
+	"github.com/yoskeoka/ww/workspace"
 	"github.com/yoskeoka/ww/worktree"
 )
 
@@ -64,7 +66,8 @@ func cdCmd() command {
 				return fmt.Errorf("usage: ww cd [flags] [branch]")
 			}
 
-			mgr, err := managerForSelectedRepo(*repo, true, glOpts.sandbox)
+			requireRepo := len(remaining) == 0 && *repo == ""
+			mgr, err := managerForSelectedRepo(*repo, requireRepo, glOpts.sandbox)
 			if err != nil {
 				return err
 			}
@@ -72,6 +75,8 @@ func cdCmd() command {
 			var info *worktree.WorktreeInfo
 			if len(remaining) == 0 {
 				info, err = mgr.MostRecent(glOpts.json)
+			} else if *repo == "" && mgr.Workspace != nil && mgr.Workspace.Mode == workspace.ModeWorkspace {
+				info, err = findNamedWorktreeAcrossWorkspaceForOutput(mgr, remaining[0], glOpts.json)
 			} else {
 				info, err = findNamedWorktreeForOutput(mgr, remaining[0], glOpts.json)
 			}
@@ -96,6 +101,72 @@ func findNamedWorktreeForOutput(mgr *worktree.Manager, branch string, withStatus
 		return info, err
 	}
 	return mgr.FindByName(branch, true)
+}
+
+type cdWorkspaceRepo struct {
+	name    string
+	manager *worktree.Manager
+}
+
+type cdWorkspaceMatch struct {
+	repo cdWorkspaceRepo
+	info *worktree.WorktreeInfo
+}
+
+func findNamedWorktreeAcrossWorkspaceForOutput(mgr *worktree.Manager, branch string, withStatus bool) (*worktree.WorktreeInfo, error) {
+	repos := make([]cdWorkspaceRepo, 0, len(mgr.Workspace.Repos))
+	for _, repo := range mgr.Workspace.Repos {
+		repoManager, err := managerForRepo(mgr, repo.Name)
+		if err != nil {
+			return nil, fmt.Errorf("repository %q: %w", repo.Name, err)
+		}
+		repos = append(repos, cdWorkspaceRepo{name: repo.Name, manager: repoManager})
+	}
+
+	var selectedRepo cdWorkspaceRepo
+	info, err := findNamedWorktreeWithRetry(func() (*worktree.WorktreeInfo, error) {
+		matches := make([]cdWorkspaceMatch, 0, 1)
+		var missErr error
+		for _, repo := range repos {
+			candidate, err := repo.manager.FindByName(branch, false)
+			if err != nil {
+				if isNamedWorktreeMiss(err) {
+					missErr = err
+					continue
+				}
+				return nil, fmt.Errorf("repository %q: %w", repo.name, err)
+			}
+			matches = append(matches, cdWorkspaceMatch{repo: repo, info: candidate})
+		}
+
+		if len(matches) == 0 {
+			if missErr != nil {
+				return nil, missErr
+			}
+			return nil, fmt.Errorf("no worktree found for branch %q", strings.TrimPrefix(branch, "refs/heads/"))
+		}
+		if len(matches) > 1 {
+			repoNames := make([]string, 0, len(matches))
+			for _, match := range matches {
+				repoNames = append(repoNames, match.repo.name)
+			}
+			sort.Strings(repoNames)
+			normalizedBranch := strings.TrimPrefix(branch, "refs/heads/")
+			return nil, fmt.Errorf("branch %q is ambiguous across workspace repositories %s; disambiguate with `ww cd --repo <repo> %s`", normalizedBranch, strings.Join(repoNames, ", "), normalizedBranch)
+		}
+
+		selectedRepo = matches[0].repo
+		return matches[0].info, nil
+	})
+	if err != nil || !withStatus {
+		return info, err
+	}
+
+	info, err = selectedRepo.manager.FindByName(branch, true)
+	if err != nil {
+		return nil, fmt.Errorf("repository %q: %w", selectedRepo.name, err)
+	}
+	return info, nil
 }
 
 func findNamedWorktreeWithRetry(find func() (*worktree.WorktreeInfo, error)) (*worktree.WorktreeInfo, error) {
