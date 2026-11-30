@@ -28,9 +28,15 @@ Phase 3 shell integration adds explicit path-printing interfaces for shell navig
 
 ### `ww cd <branch>`
 
-- Resolves the worktree for the specified branch.
+- Resolves the registered Git worktree for the specified branch.
+- In single-repository mode, searches the current repository.
+- In workspace mode, when `--repo` is omitted, searches every detected workspace repository before deciding the result. Independent clones under `.worktrees/` are outside this lookup.
+- If exactly one workspace repository contains the branch, returns that worktree path.
+- If multiple workspace repositories contain the branch, exits non-zero with an ambiguity error that lists the matching repository names and suggests `ww cd --repo <repo> <branch>`.
+- If `--repo <name>` is supplied, searches only the selected repository using the existing workspace-repo selection rules.
 - `refs/heads/<branch>` and `<branch>` are treated as the same branch name.
-- Performs the normal immediate named lookup first, then retries up to 5 additional times with 100ms intervals when the branch is temporarily not yet discoverable.
+- Performs an immediate lookup first, then retries up to 5 additional times with 100ms intervals when no repository contains the branch. In workspace mode, each attempt searches all detected workspace repositories.
+- If a repository lookup fails for a reason other than no matching worktree, returns that repository error immediately.
 - Preserves the existing `no worktree found for branch "<branch>"` error after the bounded retry budget is exhausted.
 - Does not apply the retry contract to no-argument recency lookup.
 - If no matching worktree exists, the command exits non-zero and prints `no worktree found for branch "<branch>"` to `stderr`.
