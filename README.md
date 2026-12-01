@@ -8,7 +8,7 @@ A fast CLI tool for managing git worktrees across multiple repositories. Where e
 
 ```sh
 brew tap yoskeoka/ww
-brew install ww
+brew install --cask ww
 ```
 
 ### Go

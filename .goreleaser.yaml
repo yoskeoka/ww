@@ -28,13 +28,12 @@ release:
     owner: yoskeoka
     name: ww
 
-brews:
+homebrew_casks:
   - repository:
       owner: yoskeoka
       name: homebrew-ww
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
     homepage: https://github.com/yoskeoka/ww
     description: Workspace-aware git worktree manager
-    install: |
-      bin.install "ww"
+    binaries:
+      - ww
