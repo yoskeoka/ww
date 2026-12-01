@@ -11,6 +11,18 @@ brew tap yoskeoka/ww
 brew install --cask ww
 ```
 
+The `ww` binary is currently unsigned and not notarized, so macOS may block it
+on first run. The Cask keeps macOS quarantine enabled. If you trust the release
+and Gatekeeper blocks `ww`, remove quarantine from this installed binary
+manually:
+
+```sh
+xattr -d com.apple.quarantine "$(brew --prefix)/Caskroom/ww/"*/ww
+```
+
+This bypasses Gatekeeper's download check for the `ww` binary. Run the command
+only if you trust the release.
+
 ### Go
 
 ```sh
