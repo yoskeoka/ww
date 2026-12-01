@@ -48,4 +48,5 @@ For dev builds, the human-readable text output combines the dev marker and commi
   - `linux/amd64`
 - GoReleaser creates a GitHub Release on tag push.
 - GoReleaser publishes a Homebrew Cask for the `ww` binary to `yoskeoka/homebrew-ww`.
+- After the first Cask is published, the tap retires the previous formula and maps existing formula installations to the Cask.
 - Phase 3 scope includes Homebrew tap distribution only. A native install script is out of scope for this phase.
