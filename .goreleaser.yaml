@@ -28,13 +28,17 @@ release:
     owner: yoskeoka
     name: ww
 
-brews:
+homebrew_casks:
   - repository:
       owner: yoskeoka
       name: homebrew-ww
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
     homepage: https://github.com/yoskeoka/ww
     description: Workspace-aware git worktree manager
-    install: |
-      bin.install "ww"
+    caveats: |
+      The ww binary is unsigned and not notarized, so macOS may block it on first run.
+      If you trust the release, remove quarantine from the installed binary manually:
+        xattr -d com.apple.quarantine "$(brew --prefix)/Caskroom/ww/"*/ww
+      This removes Gatekeeper's download check for this binary.
+    binaries:
+      - ww
