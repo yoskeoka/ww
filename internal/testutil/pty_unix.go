@@ -34,7 +34,7 @@ type PTYSession struct {
 }
 
 // RunWWPTY starts ww with stdin and stderr attached to a pseudo-terminal.
-func (e *HostEnv) RunWWPTY(ctx context.Context, dir string, args ...string) (*PTYSession, error) {
+func (e *HostEnv) RunWWPTY(ctx context.Context, dir, term string, args ...string) (*PTYSession, error) {
 	if ctx == nil {
 		ctx = e.ctx
 	}
@@ -43,7 +43,7 @@ func (e *HostEnv) RunWWPTY(ctx context.Context, dir string, args ...string) (*PT
 	if dir != "" {
 		c.Dir = dir
 	}
-	c.Env = e.env("TERM=dumb")
+	c.Env = e.env("TERM=" + term)
 	stdout := &bytes.Buffer{}
 	c.Stdout = stdout
 

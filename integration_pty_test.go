@@ -19,20 +19,15 @@ func TestInteractivePTYQuitSmoke(t *testing.T) {
 	t.Parallel()
 
 	repo := setupRepo(t)
-	session := startInteractivePTY(t, repo)
+	session := startInteractivePTY(t, repo, "dumb")
 
-	if err := session.WaitForOutput("Select action", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WriteKeys("4\r"); err != nil {
-		t.Fatal(err)
-	}
+	sendInteractivePTYKeys(t, session, "Select action", "4\r")
 
 	stdout, stderr, err := session.Wait(5 * time.Second)
 	if err != nil {
 		t.Fatalf("ww i quit via PTY: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 	}
-	if strings.TrimSpace(stdout) != "" {
+	if stdout != "" {
 		t.Fatalf("ww i quit should not write stdout, got: %q", stdout)
 	}
 	if !strings.Contains(stderr, "Interactive mode") {
@@ -52,31 +47,11 @@ func TestInteractivePTYListOpenSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	session := startInteractivePTY(t, repo)
-	if err := session.WaitForOutput("Select action", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WriteKeys("2\r"); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WaitForOutput("Filter worktrees", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WriteKeys("\r"); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WaitForOutput("Select worktree", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WriteKeys("2\r"); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WaitForOutput("Selected worktree", 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.WriteKeys("1\r"); err != nil {
-		t.Fatal(err)
-	}
+	session := startInteractivePTY(t, repo, "dumb")
+	sendInteractivePTYKeys(t, session, "Select action", "2\r")
+	sendInteractivePTYKeys(t, session, "Filter worktrees", "\r")
+	sendInteractivePTYKeys(t, session, "Select worktree", "2\r")
+	sendInteractivePTYKeys(t, session, "Selected worktree", "1\r")
 
 	stdout, stderr, err := session.Wait(5 * time.Second)
 	if err != nil {
@@ -86,17 +61,78 @@ func TestInteractivePTYListOpenSmoke(t *testing.T) {
 	if stdout != wantPath+"\n" {
 		t.Fatalf("ww i open stdout = %q, want %q\nstderr:\n%s", stdout, wantPath+"\n", stderr)
 	}
-	if strings.Contains(stdout, "Interactive mode") || strings.Contains(stdout, "Select action") {
-		t.Fatalf("stdout should contain only path output, got: %q", stdout)
+}
+
+func TestInteractivePTYRenderedQuit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		keys string
+	}{
+		{name: "menu", keys: "k\r"},
+		{name: "q", keys: "q"},
+		{name: "ctrl-c", keys: "\x03"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := startInteractivePTY(t, setupRepo(t), "xterm-256color")
+			sendInteractivePTYKeys(t, session, "Select action", tc.keys)
+
+			stdout, stderr, err := session.Wait(5 * time.Second)
+			if err != nil || stdout != "" {
+				t.Fatalf("ww i quit: err = %v, stdout = %q, want successful exit with empty stdout\nstderr:\n%s", err, stdout, stderr)
+			}
+		})
 	}
 }
 
-func startInteractivePTY(t *testing.T, repo string) *testutil.PTYSession {
+func TestInteractivePTYRenderedFilterOpen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	repo := setupRepo(t)
+	writeConfig(t, repo, `default_base = "main"`)
+	for _, branch := range []string{"feat/pty-first", "feat/pty-target"} {
+		if _, err := runWW(t, repo, "create", branch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	session := startInteractivePTY(t, repo, "xterm-256color")
+	sendInteractivePTYKeys(t, session, "Select action", "\x1b[B\r")
+	sendInteractivePTYKeys(t, session, "Filter worktrees", "\r")
+	sendInteractivePTYKeys(t, session, "Select worktree", "/")
+	sendInteractivePTYKeys(t, session, "set filter", "pty-target\r")
+	sendInteractivePTYKeys(t, session, "Selected worktree", "\r")
+
+	stdout, stderr, err := session.Wait(5 * time.Second)
+	want := path.Join(path.Dir(repo), "myrepo@feat-pty-target") + "\n"
+	if err != nil || stdout != want {
+		t.Fatalf("ww i open: err = %v, stdout = %q, want successful exit with %q\nstderr:\n%s", err, stdout, want, stderr)
+	}
+}
+
+func sendInteractivePTYKeys(t *testing.T, session *testutil.PTYSession, checkpoint, keys string) {
+	t.Helper()
+	if err := session.WaitForOutput(checkpoint, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteKeys(keys); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startInteractivePTY(t *testing.T, repo, term string) *testutil.PTYSession {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
-	session, err := globalEnv.RunWWPTY(ctx, repo, "i")
+	session, err := globalEnv.RunWWPTY(ctx, repo, term, "i")
 	if err != nil {
 		t.Fatal(err)
 	}

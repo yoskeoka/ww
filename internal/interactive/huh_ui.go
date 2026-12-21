@@ -1,12 +1,13 @@
 package interactive
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/huh"
+	"charm.land/bubbles/v2/key"
+	"charm.land/huh/v2"
 
 	"github.com/yoskeoka/ww/validate"
 )
@@ -44,6 +45,9 @@ func (s *HuhSession) SelectAction() (Action, error) {
 			Value(&action).
 			Height(selectHeightForOptions(len(topLevelActions))),
 	)
+	if errors.Is(err, ErrSessionComplete) {
+		return ActionQuit, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -241,7 +245,7 @@ func runHuhForm(input io.Reader, output io.Writer, fields ...huh.Field) error {
 		WithKeyMap(keymap)
 
 	if err := form.Run(); err != nil {
-		if err == huh.ErrUserAborted {
+		if errors.Is(err, huh.ErrUserAborted) {
 			return ErrSessionComplete
 		}
 		return err
