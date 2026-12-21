@@ -1031,9 +1031,10 @@ func (m *Manager) Remove(branch string, opts RemoveOpts) (*RemoveResult, []strin
 		TextMode: opts.TextMode,
 	})
 
-	if err := m.Git.WorktreeRemove(found.Path, opts.Force || opts.RemoveDirty); err != nil {
+	forced := opts.Force || opts.RemoveDirty
+	if err := m.Git.WorktreeRemove(found.Path, forced); err != nil {
 		if git.IsWorktreeRemoveSubmoduleError(err) {
-			return nil, nil, submoduleWorktreeRemoveError(found.Path, m.RepoDir, err)
+			return nil, nil, m.submoduleWorktreeRemoveError(found.Path, branch, forced, err)
 		}
 		return nil, nil, fmt.Errorf("removing worktree: %w", err)
 	}
@@ -1093,14 +1094,29 @@ func (m *Manager) PreviewRemove(info WorktreeInfo, opts RemoveOpts) (*RemoveResu
 	return result, dryRunLog, nil
 }
 
-func submoduleWorktreeRemoveError(worktreePath, repoDir string, err error) error {
+func (m *Manager) submoduleWorktreeRemoveError(worktreePath, branch string, forced bool, err error) error {
+	var retry string
+	if !forced {
+		command := "ww remove"
+		if m.isWorkspaceMode() {
+			for _, repo := range m.Workspace.Repos {
+				if repo.Path == m.RepoDir {
+					command += " --repo " + shellQuotePOSIX(repo.Name)
+					break
+				}
+			}
+		}
+		command += " --keep-branch --force " + shellQuotePOSIX(branch)
+		retry = "Before retrying, check the parent worktree and its submodules for uncommitted changes and commits you have not saved elsewhere.\n" +
+			"To retry while keeping the branch, run:\n  " + command + "\n"
+	}
 	return fmt.Errorf(`removing worktree: Git cannot remove worktrees containing submodules.
 Target worktree: %s
-Manual cleanup permanently deletes uncommitted work in that directory.
+%sManual cleanup permanently deletes uncommitted work in that directory.
 To clean it up manually, run:
   rm -rf -- %s
   git -C %s worktree prune
-Original error: %w`, worktreePath, shellQuotePOSIX(worktreePath), shellQuotePOSIX(repoDir), err)
+Original error: %w`, worktreePath, retry, shellQuotePOSIX(worktreePath), shellQuotePOSIX(m.RepoDir), err)
 }
 
 func shellQuotePOSIX(s string) string {

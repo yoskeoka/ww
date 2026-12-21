@@ -21,6 +21,16 @@ Pull requests run the performance budget as a dedicated advisory job. A budget e
 
 Set `WW_PERF_PATCH_HEAVY=1` with the normal scale overrides to create a supplementary, non-budgeted fixture. In this profile, secondary worktree branches each contain two non-empty commits whose combined changes are squash-integrated into the base after the branches are created. This deliberately bypasses the commit-level `git cherry` fast path and exercises aggregate patch comparison across branches sharing a merge-base. It is for same-host before/after evidence only: it does not alter the default fixture, benchmark names, repetition count, or CI budgets.
 
+For long-history comparisons, build the before and after binaries and run each
+against the same disposable workspace with multiple repositories and 1,000
+base commits per repository. Include squash-integrated and unintegrated
+branches that share a merge-base and branches that fork at different commits.
+Run each binary three times with a 60-second outer limit. Report median elapsed
+time, exit status and Git process counts by repository, and report timeouts as
+lower bounds. Compare text and NDJSON listings, cleanable filters and clean
+dry-runs before and after. Repeat timings from the operator workspace root and
+a child repository when those checkouts are available.
+
 ### Persistent discovery-cache profiles
 
 All unit, integration, and performance tests redirect `os.UserCacheDir` inputs

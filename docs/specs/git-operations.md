@@ -121,11 +121,13 @@ Git refuses to move or remove working trees containing submodules and reports:
 fatal: working trees containing submodules cannot be moved or removed
 ```
 
-`ww` detects this specific `git worktree remove` failure by matching Git's error
-text. It does not retry with recursive deletion. Instead, the shared worktree
-removal path returns guided remediation telling the user to manually remove the
-worktree directory and then run `git worktree prune`, with a warning that manual
-directory removal permanently deletes uncommitted work.
+`ww` identifies this specific refusal from Git's error output. A normal attempt
+stops with guidance to check uncommitted changes and unsaved commits in the
+parent worktree and submodules before retrying explicitly with `--keep-branch
+--force` for the same target. Git may accept that retry or return another
+refusal. The diagnostic also gives manual removal and prune commands and warns
+that manual removal permanently deletes uncommitted work. `ww` performs no
+automatic force retry or recursive deletion.
 
 ### Branch Operations
 
@@ -157,9 +159,11 @@ branch as `merged` because the branch-intended commits are already present in
 
 When commit-level patch equivalence is still false, `ww` checks whether the
 branch's aggregate diff from its merge-base matches a single commit already on
-`<base>`. This covers the typical GitHub-style squash merge that lands a
-multi-commit branch as one commit on the base branch. If neither fallback
-matches, the branch is not yet fully integrated and remains eligible for
+`<base>` within the full range of commits reachable from the base but excluded
+by the branch's merge-base. This covers the typical GitHub-style squash merge
+that lands a multi-commit branch as one commit on the base branch. A failed
+comparison returns an error without reporting partially classified worktrees
+as cleanable. If neither fallback matches, the branch remains eligible for
 `active` or `stale` status depending on tracking state.
 
 **Check branch existence:**

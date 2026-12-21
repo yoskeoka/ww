@@ -836,7 +836,6 @@ func TestCleanContinuesAfterSubmoduleRemovalFailure(t *testing.T) {
 	repo := setupRepo(t)
 	writeConfig(t, repo, `default_base = "main"`)
 	addCommittedSubmodule(t, repo)
-	skipIfGitAllowsSubmoduleWorktreeRemove(t, repo)
 
 	if _, err := runWW(t, repo, "create", "feat/submodule-clean"); err != nil {
 		t.Fatal(err)
@@ -844,23 +843,33 @@ func TestCleanContinuesAfterSubmoduleRemovalFailure(t *testing.T) {
 	submoduleWT := worktreePath(repo, "feat/submodule-clean")
 	initSubmodules(t, submoduleWT)
 
-	if _, err := runWW(t, repo, "create", "feat/clean-after-submodule"); err != nil {
+	if _, err := runWW(t, repo, "create", "feat/z-clean-after-submodule"); err != nil {
 		t.Fatal(err)
 	}
-	cleanWT := worktreePath(repo, "feat/clean-after-submodule")
+	cleanWT := worktreePath(repo, "feat/z-clean-after-submodule")
 
-	out, err := runWW(t, repo, "clean", "--force")
+	out, stderr, err := runWWSplitWithEnv(t, repo, submoduleRemoveRefusalEnv(t, submoduleWT), "clean", "--json")
 	if err == nil {
-		t.Fatalf("expected ww clean --force to fail when one cleanable worktree contains submodules, got:\n%s", out)
+		t.Fatalf("expected ww clean to fail when one cleanable worktree contains submodules, got:\n%s\n%s", out, stderr)
 	}
-	if !strings.Contains(out, "Failed to clean feat/submodule-clean") {
-		t.Fatalf("clean should report the failed submodule worktree:\n%s", out)
+	type result struct {
+		Branch  string
+		Error   string
+		Removed bool
 	}
-	if !strings.Contains(out, "Git cannot remove worktrees containing submodules") {
-		t.Fatalf("clean failure should include guided remediation:\n%s", out)
+	var results []result
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		var entry result
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("invalid clean NDJSON: %v\n%s", err, out)
+		}
+		results = append(results, entry)
 	}
-	if !strings.Contains(out, "Deleted branch feat/clean-after-submodule") {
-		t.Fatalf("clean should continue to later cleanable worktrees:\n%s", out)
+	if len(results) != 2 || results[0].Branch != "feat/submodule-clean" ||
+		!strings.Contains(results[0].Error, "ww remove --keep-branch --force 'feat/submodule-clean'") ||
+		results[0].Removed || results[1].Branch != "feat/z-clean-after-submodule" ||
+		!results[1].Removed || results[1].Error != "" {
+		t.Fatalf("clean should report the first failure and continue to the next worktree:\n%s", out)
 	}
 	if !globalEnv.PathExists(submoduleWT) {
 		t.Fatal("failed submodule worktree should remain in place")
@@ -1865,32 +1874,28 @@ func initSubmodules(t *testing.T, worktree string) {
 	}
 }
 
-func skipIfGitAllowsSubmoduleWorktreeRemove(t *testing.T, repo string) {
+func submoduleRemoveRefusalEnv(t *testing.T, worktree string) []string {
 	t.Helper()
-
-	branch := "feat/submodule-remove-probe"
-	if _, err := runWW(t, repo, "create", branch); err != nil {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
 		t.Fatal(err)
 	}
-	wtPath := worktreePath(repo, branch)
-	initSubmodules(t, wtPath)
-
-	out, err := globalEnv.Git(repo, "worktree", "remove", "--force", wtPath)
-	if err == nil {
-		t.Skipf("installed Git removes submodule-containing worktrees without the target failure; probe output: %s", out)
-	}
-	if !strings.Contains(out, "working trees containing submodules cannot be moved or removed") {
-		t.Fatalf("raw git submodule removal probe failed with an unexpected error:\n%s", out)
-	}
-	if removeErr := os.RemoveAll(wtPath); removeErr != nil {
-		t.Fatal(removeErr)
-	}
-	if _, err := globalEnv.Git(repo, "worktree", "prune"); err != nil {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = worktree ] && [ "$2" = remove ]; then
+  for arg do
+    if [ "$arg" = ` + recoveryShellQuote(worktree) + ` ]; then
+      echo 'fatal: working trees containing submodules cannot be moved or removed' >&2
+      exit 128
+    fi
+  done
+fi
+exec ` + recoveryShellQuote(realGit) + ` "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := globalEnv.Git(repo, "branch", "-D", branch); err != nil {
-		t.Fatal(err)
-	}
+	return []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
 }
 
 func worktreePath(repo, branch string) string {
@@ -2211,6 +2216,10 @@ func TestRemoveForceDirtyWorktree(t *testing.T) {
 		t.Fatalf("expected error removing dirty worktree without --force, got: %s", out)
 	}
 
+	if !strings.Contains(out, "modified or untracked files") || strings.Contains(out, "Git cannot remove worktrees containing submodules") {
+		t.Fatalf("expected regular dirty worktree diagnostic: %s", out)
+	}
+
 	out, err = runWW(t, repo, "remove", "--force", "feat/force-dirty")
 	if err != nil {
 		t.Fatalf("ww remove --force (dirty): %v\n%s", err, out)
@@ -2235,7 +2244,6 @@ func TestRemoveForceSubmoduleWorktreeReportsGuidedRemediation(t *testing.T) {
 	repo := setupRepo(t)
 	writeConfig(t, repo, `default_base = "main"`)
 	addCommittedSubmodule(t, repo)
-	skipIfGitAllowsSubmoduleWorktreeRemove(t, repo)
 
 	if _, err := runWW(t, repo, "create", "feat/submodule-remove"); err != nil {
 		t.Fatal(err)
@@ -2243,7 +2251,7 @@ func TestRemoveForceSubmoduleWorktreeReportsGuidedRemediation(t *testing.T) {
 	wtPath := worktreePath(repo, "feat/submodule-remove")
 	initSubmodules(t, wtPath)
 
-	out, err := runWW(t, repo, "remove", "--force", "feat/submodule-remove")
+	out, err := runWWWithEnv(t, repo, submoduleRemoveRefusalEnv(t, wtPath), "remove", "--force", "feat/submodule-remove")
 	if err == nil {
 		t.Fatalf("expected ww remove --force to fail for submodule worktree, got:\n%s", out)
 	}
@@ -2259,9 +2267,85 @@ func TestRemoveForceSubmoduleWorktreeReportsGuidedRemediation(t *testing.T) {
 			t.Fatalf("submodule removal diagnostic missing %q:\n%s", want, out)
 		}
 	}
+	if strings.Contains(out, "ww remove --keep-branch --force") {
+		t.Fatalf("forced failure should omit the forced retry:\n%s", out)
+	}
 	if !globalEnv.PathExists(wtPath) {
 		t.Fatal("submodule worktree should remain after guided remediation failure")
 	}
+}
+
+func TestRemoveSubmoduleRetryKeepsBranch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	ws := testutil.SetupNonGitWorkspace(t, globalEnv, testutil.WorkspaceOpts{NumRepos: 2})
+	repo := ws.RepoDirs[0]
+	repoName := path.Base(repo)
+	writeConfig(t, ws.RootDir, `default_base = "main"`)
+	addCommittedSubmodule(t, repo)
+	branch := "feat/it's-$safe"
+	if _, err := runWW(t, ws.RootDir, "create", "--repo", repoName, branch); err != nil {
+		t.Fatal(err)
+	}
+	worktree := workspaceWorktreePath(ws.RootDir, repoName, branch)
+	initSubmodules(t, worktree)
+	submodule := path.Join(worktree, "vendor/submodule")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := globalEnv.Git(dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	git(worktree, "commit", "--allow-empty", "-m", "keep this commit")
+	branchSHA := git(repo, "rev-parse", branch)
+	git(submodule, "commit", "--allow-empty", "-m", "local submodule commit")
+	submoduleSHA := git(submodule, "rev-parse", "HEAD")
+	for _, dir := range []string{worktree, submodule} {
+		if err := globalEnv.WriteFile(path.Join(dir, "local.txt"), "uncommitted work"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	args := []string{"remove", "--repo", repoName, branch}
+	out, err := runWW(t, ws.RootDir, args...)
+	if err == nil {
+		t.Fatalf("expected normal Git to preserve the dirty worktree: %s", out)
+	}
+	if !strings.Contains(out, "working trees containing submodules cannot be moved or removed") {
+		t.Logf("installed Git reported a different refusal: %s", out)
+		out, err = runWWWithEnv(t, ws.RootDir, submoduleRemoveRefusalEnv(t, worktree), args...)
+	}
+	retry := "ww remove --repo " + recoveryShellQuote(repoName) + " --keep-branch --force " + recoveryShellQuote(branch)
+	if err == nil || !strings.Contains(out, retry) {
+		t.Fatalf("normal refusal should show %q: %v\n%s", retry, err, out)
+	}
+	for _, dir := range []string{worktree, submodule} {
+		data, err := os.ReadFile(path.Join(dir, "local.txt"))
+		if err != nil || string(data) != "uncommitted work" {
+			t.Fatalf("work in %s changed after refusal: %q, %v", dir, data, err)
+		}
+	}
+	if git(repo, "rev-parse", branch) != branchSHA || git(submodule, "rev-parse", "HEAD") != submoduleSHA {
+		t.Fatal("normal removal refusal changed a ref")
+	}
+
+	out, err = runWW(t, ws.RootDir, "remove", "--repo", repoName, "--keep-branch", "--force", branch)
+	if err != nil {
+		if strings.Contains(out, "working trees containing submodules cannot be moved or removed") {
+			t.Skipf("installed Git also refuses the explicit forced retry: %s", out)
+		}
+		t.Fatalf("forced retry failed: %v\n%s", err, out)
+	}
+	if strings.Contains(git(repo, "worktree", "list", "--porcelain"), "branch refs/heads/"+branch+"\n") ||
+		globalEnv.PathExists(worktree) || git(repo, "rev-parse", branch) != branchSHA {
+		t.Fatal("explicit retry should deregister and remove the worktree while keeping the branch at the same commit")
+	}
+	t.Log("normal refusal preserved both dirty directories and refs; forced retry removed the worktree and kept the branch SHA")
 }
 
 func TestCreateExistingPathRejected(t *testing.T) {
