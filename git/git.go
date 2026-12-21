@@ -52,15 +52,23 @@ func (r *Runner) run(args []string, allowExitCode1 bool) (string, error) {
 	return r.runWithInput(args, "", allowExitCode1)
 }
 
-func (r *Runner) runWithInput(args []string, input string, allowExitCode1 bool) (string, error) {
+func (r *Runner) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(r.gitBin(), args...)
-	if r.Dir != "" {
-		cmd.Dir = r.Dir
-	}
+	cmd.Dir = r.Dir
+	return cmd
+}
+
+func (r *Runner) runWithInput(args []string, input string, allowExitCode1 bool) (string, error) {
+	cmd := r.command(args...)
 	if input != "" {
-		cmd.Stdin = bytes.NewBufferString(input)
+		cmd.Stdin = strings.NewReader(input)
 	}
+	return gitCommandOutput(cmd, allowExitCode1)
+}
+
+func gitCommandOutput(cmd *exec.Cmd, allowExitCode1 bool) (string, error) {
 	out, err := cmd.Output()
+	args := cmd.Args[1:]
 	if err != nil {
 		var pathErr *exec.Error
 		if errors.As(err, &pathErr) {
@@ -274,7 +282,10 @@ func (r *Runner) MergedBranches(base string) ([]string, error) {
 // direct ancestor of base (for example after rebase/cherry-pick, or after a
 // typical squash merge that lands as a single commit on base).
 func (r *Runner) PatchEquivalentBranches(base string, branches []string) ([]string, error) {
-	state := patchEquivalenceState{basePatchIDs: make(map[string]map[string]struct{})}
+	state := patchEquivalenceState{
+		basePatchIDs:   make(map[string]map[string]struct{}),
+		commitPatchIDs: make(map[string]string),
+	}
 	integrated := make([]string, 0, len(branches))
 	for _, branch := range branches {
 		ok, err := r.branchPatchEquivalent(base, branch, &state)
@@ -292,7 +303,8 @@ func (r *Runner) PatchEquivalentBranches(base string, branches []string) ([]stri
 // invocation. Repository refs can change between listings, so it must not outlive
 // the current command.
 type patchEquivalenceState struct {
-	basePatchIDs map[string]map[string]struct{}
+	basePatchIDs   map[string]map[string]struct{}
+	commitPatchIDs map[string]string
 }
 
 func (r *Runner) branchPatchEquivalent(base, branch string, state *patchEquivalenceState) (bool, error) {
@@ -357,22 +369,94 @@ func (r *Runner) basePatchIDs(base, mergeBase string, state *patchEquivalenceSta
 	if err != nil {
 		return nil, fmt.Errorf("git rev-list %s..%s: %w", mergeBase, base, err)
 	}
-	patchIDs := make(map[string]struct{})
-	for _, commit := range strings.Split(commits, "\n") {
-		commit = strings.TrimSpace(commit)
-		if commit == "" {
-			continue
+	commitsInRange := strings.Fields(commits)
+	var pending []string
+	for _, commit := range commitsInRange {
+		if _, ok := state.commitPatchIDs[commit]; !ok {
+			pending = append(pending, commit)
 		}
-		commitPatchID, err := r.diffPatchID("show", "--format=", "--patch", commit)
+	}
+	if len(pending) != 0 {
+		newIDs, err := r.commitPatchIDs(pending)
 		if err != nil {
-			return nil, fmt.Errorf("base commit patch-id for %s on %s: %w", commit, base, err)
+			return nil, err
 		}
-		if commitPatchID != "" {
-			patchIDs[commitPatchID] = struct{}{}
+		for commit, patchID := range newIDs {
+			state.commitPatchIDs[commit] = patchID
+		}
+	}
+
+	patchIDs := make(map[string]struct{})
+	for _, commit := range commitsInRange {
+		if patchID := state.commitPatchIDs[commit]; patchID != "" {
+			patchIDs[patchID] = struct{}{}
 		}
 	}
 	state.basePatchIDs[mergeBase] = patchIDs
 	return patchIDs, nil
+}
+
+// commitPatchIDs streams Git's show output using full commit markers that
+// patch-id uses to keep adjacent patches separate. Using show preserves the
+// single-commit diff behavior, including diffs for merge commits.
+func (r *Runner) commitPatchIDs(commits []string) (map[string]string, error) {
+	show := r.command("show", "--stdin", "--format=commit%x20%H", "--patch")
+	show.Stdin = strings.NewReader(strings.Join(commits, "\n") + "\n")
+	var stderr bytes.Buffer
+	show.Stderr = &stderr
+	patches, err := show.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer patches.Close()
+	if err := show.Start(); err != nil {
+		return nil, fmt.Errorf("starting git show: %w", err)
+	}
+
+	patchID := r.command("patch-id", "--stable")
+	patchID.Stdin = patches
+	out, patchErr := gitCommandOutput(patchID, false)
+	// Close before waiting so the producer can exit if patch-id stopped
+	// reading before consuming the entire stream.
+	patches.Close()
+	showErr := show.Wait()
+	if patchErr != nil {
+		return nil, patchErr
+	}
+	if showErr != nil {
+		return nil, fmt.Errorf("git show --stdin: %w\n%s", showErr, stderr.String())
+	}
+	// Record commits with no patch too, so overlapping ranges do not
+	// regenerate patches for empty commits.
+	ids := make(map[string]string, len(commits))
+	for _, commit := range commits {
+		ids[commit] = ""
+	}
+	zeroCommit := strings.Repeat("0", len(commits[0]))
+	for line := range strings.SplitSeq(out, "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("unexpected git patch-id output: %q", line)
+		}
+		patchID, commit := fields[0], fields[1]
+		if commit == zeroCommit {
+			// Git can emit additional, unlabelled fragments from one
+			// combined merge diff. The single-commit path ignores them.
+			continue
+		}
+		id, ok := ids[commit]
+		if !ok {
+			return nil, fmt.Errorf("git patch-id returned an unexpected commit: %q", commit)
+		}
+		if id == "" {
+			// Preserve the first patch, as in the single-commit path.
+			ids[commit] = patchID
+		}
+	}
+	return ids, nil
 }
 
 func (r *Runner) diffPatchID(args ...string) (string, error) {

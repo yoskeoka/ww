@@ -445,6 +445,9 @@ When the base branch is resolved heuristically according to [git-operations.md](
 
 When the base branch cannot be resolved at all (no `default_base` config, `origin/HEAD` detection fails, and heuristic fallback fails), all non-main worktrees that have an associated branch receive `unknown` status with a `status_detail` field indicating the reason (e.g., `base-detect-failed`). Worktrees without an associated branch (for example, detached HEAD entries where `branch` is absent from `git worktree list --porcelain`) remain `active`.
 
+History length does not limit integration detection. The same status rules apply
+to branches with shared or different merge-bases, including in workspace lists.
+
 In text output, any non-empty `status_detail` renders as `<status>(<detail>)`. In JSON output, `status` and `status_detail` are emitted as separate fields.
 
 `--cleanable` and `ww clean` only act on `merged` and `stale` worktrees. `unknown` worktrees are never eligible for cleanup. A branch can be `merged` even when `git branch --merged <base>` does not report it, as long as the branch-intended changes are already present in the resolved base branch according to the Git detection contract in [git-operations.md](git-operations.md). Local-only branches without integrated changes remain `active` unless they reach the configured time threshold.
@@ -522,7 +525,7 @@ Remove the worktree for the given branch and optionally delete the branch.
 5. Remove the git worktree using the path from the worktree list entry.
 6. Attempt to delete the branch unless `--keep-branch` is set. By default this uses a safe delete (`git branch -d`). When `--force` is set, it uses a force delete (`git branch -D`) to match the forced worktree removal behavior.
 7. If safe branch deletion fails (for example, because the branch is not fully merged or is the current branch of the main worktree), print a warning and continue; in this case, the branch is not deleted.
-8. If `git worktree remove` fails because the target worktree contains submodules, exit non-zero with an actionable diagnostic. The diagnostic must include the target worktree path, state that Git cannot remove worktrees containing submodules, warn that manual directory removal permanently deletes uncommitted work, and show manual remediation commands equivalent to `rm -rf <worktree-path>` followed by `git worktree prune`.
+8. If Git refuses worktree removal because the target contains submodules, exit non-zero and show the target path. After a normal removal attempt, warn the user to check the parent worktree and its submodules for uncommitted changes and commits that have not been saved elsewhere. Then show an explicit `ww remove --keep-branch --force <branch>` retry, including `--repo <name>` for a workspace child and shell-quoting the arguments. Preserve an explicit global `--sandbox` flag in the example. After a forced attempt fails, omit the retry. In either case, warn that manual directory removal permanently deletes uncommitted work and show commands equivalent to `rm -rf -- <worktree-path>` followed by `git worktree prune` from the repository.
 
 **Flags:**
 | Flag | Type | Default | Description |
@@ -570,7 +573,7 @@ from a non-git workspace root, it still cleans the workspace repositories.
 4. If safe branch deletion fails for a worktree, print a warning in text mode or include `branch_error` in JSON output, then continue. This does not make the command fail by itself.
 5. If one worktree fails to remove, report that failure, continue processing the remaining cleanable worktrees, and exit non-zero after all attempts complete.
 6. If there are no cleanable worktrees, exit successfully with no output.
-7. If a cleanable worktree cannot be removed because it contains submodules, report the guided remediation diagnostic for that worktree just like other removal failures, continue processing later cleanable worktrees, and exit non-zero after all attempts complete. In `--json` mode, the per-worktree result remains an error result with the diagnostic in the `error` field.
+7. If a cleanable worktree cannot be removed because it contains submodules, report the same guided remediation as `ww remove` for that worktree, continue processing later cleanable worktrees, and exit non-zero after all attempts complete. In `--json` mode, the per-worktree result remains an error result with the diagnostic in the `error` field.
 
 **Flags:**
 | Flag | Type | Default | Description |

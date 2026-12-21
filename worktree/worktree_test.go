@@ -1005,24 +1005,62 @@ func TestUnresolvedCreateBaseErrorDistinguishesHeuristicFailure(t *testing.T) {
 }
 
 func TestSubmoduleWorktreeRemoveError(t *testing.T) {
-	cause := errors.New("git worktree remove --force /tmp/repo@feat: exit status 128\nfatal: working trees containing submodules cannot be moved or removed")
-	err := submoduleWorktreeRemoveError("/tmp/repo@feat", "/tmp/repo", cause)
-	msg := err.Error()
-
-	for _, want := range []string{
-		"Git cannot remove worktrees containing submodules",
-		"Target worktree: /tmp/repo@feat",
-		"Manual cleanup permanently deletes uncommitted work",
-		`rm -rf -- '/tmp/repo@feat'`,
-		`git -C '/tmp/repo' worktree prune`,
-		"Original error:",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("diagnostic missing %q:\n%s", want, msg)
-		}
+	cause := errors.New("git worktree remove: exit status 128")
+	repoDir := "/tmp/team's repo"
+	branch := "feat/it's-$branch"
+	wtPath := "/tmp/worktree's path"
+	workspaceManager := &Manager{
+		RepoDir: repoDir,
+		Workspace: &workspace.Workspace{
+			Mode: workspace.ModeWorkspace,
+			Repos: []workspace.Repo{
+				{Name: "team's repo", Path: repoDir},
+			},
+		},
 	}
-	if !errors.Is(err, cause) {
-		t.Fatal("diagnostic should preserve the original error cause")
+	standaloneManager := &Manager{RepoDir: repoDir}
+	tests := []struct {
+		name    string
+		manager *Manager
+		forced  bool
+		retry   string
+	}{
+		{"workspace", workspaceManager, false, `ww remove --repo 'team'"'"'s repo' --keep-branch --force 'feat/it'"'"'s-$branch'`},
+		{"standalone", standaloneManager, false, `ww remove --keep-branch --force 'feat/it'"'"'s-$branch'`},
+		{"already-forced", workspaceManager, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.manager.submoduleWorktreeRemoveError(wtPath, branch, tt.forced, cause)
+			msg := err.Error()
+			for _, want := range []string{
+				"Git cannot remove worktrees containing submodules",
+				"Target worktree: " + wtPath,
+				"Manual cleanup permanently deletes uncommitted work",
+				`rm -rf -- '/tmp/worktree'"'"'s path'`,
+				`git -C '/tmp/team'"'"'s repo' worktree prune`,
+				"Original error:",
+			} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("diagnostic missing %q:\n%s", want, msg)
+				}
+			}
+			if tt.forced {
+				if strings.Contains(msg, "ww remove") {
+					t.Errorf("unexpected retry after a forced attempt:\n%s", msg)
+				}
+			} else {
+				warning := strings.Index(msg, "check the parent worktree and its submodules for uncommitted changes and commits you have not saved elsewhere")
+				retry := strings.Index(msg, tt.retry)
+				manual := strings.Index(msg, "Manual cleanup")
+				if warning < 0 || retry <= warning || manual <= retry {
+					t.Errorf("expected warning and %q before manual cleanup:\n%s", tt.retry, msg)
+				}
+			}
+			if !errors.Is(err, cause) {
+				t.Error("diagnostic should preserve the original error cause")
+			}
+		})
 	}
 }
 

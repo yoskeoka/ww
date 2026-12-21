@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -249,47 +250,56 @@ func TestPatchEquivalentBranches(t *testing.T) {
 func TestPatchEquivalentBranchesCachesBasePatchIDsByMergeBase(t *testing.T) {
 	repo := setupGitRepo(t)
 	runner := &Runner{Dir: repo}
-
-	commitBranch := func(branch string) {
+	run := func(args ...string) string {
 		t.Helper()
-		if _, err := runner.Run("checkout", "-b", branch); err != nil {
+		out, err := runner.Run(args...)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return out
+	}
+	commitBranch := func(branch, stem string) {
+		t.Helper()
+		run("checkout", "-b", branch)
 		for i := 1; i <= 2; i++ {
-			file := fmt.Sprintf("%s-%d.txt", branch[5:], i)
-			writeGitFile(t, repo, file, fmt.Sprintf("%s change %d\\n", branch, i))
-			if _, err := runner.Run("add", file); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := runner.Run("commit", "-m", fmt.Sprintf("%s change %d", branch, i)); err != nil {
-				t.Fatal(err)
-			}
+			file := fmt.Sprintf("%s-%d.txt", stem, i)
+			writeGitFile(t, repo, file, fmt.Sprintf("%s change %d\n", stem, i))
+			run("add", file)
+			run("commit", "-m", file)
 		}
+		run("checkout", "main")
 	}
 	squashMerge := func(branch string) {
 		t.Helper()
-		if _, err := runner.Run("checkout", "main"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := runner.Run("-c", "merge.ff=true", "merge", "--squash", branch); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := runner.Run("commit", "-m", "squash "+branch); err != nil {
-			t.Fatal(err)
-		}
+		run("-c", "merge.ff=true", "merge", "--squash", branch)
+		run("commit", "-m", "squash "+branch)
 	}
 
-	// The first two branches share a merge-base; the third starts after their
-	// squash merges and therefore requires its own cache entry.
-	commitBranch("feat/squash-one")
-	if _, err := runner.Run("checkout", "main"); err != nil {
+	// The first two branches share a merge-base. The other two fork after an
+	// equivalent patch has entered and left main, so that patch cannot count
+	// toward their integration.
+	commitBranch("feat/squash-one", "one")
+	commitBranch("feat/squash-two", "two")
+	squashMerge("feat/squash-one")
+	firstSquash := run("rev-parse", "HEAD")
+	squashMerge("feat/squash-two")
+	run("revert", "--no-edit", firstSquash)
+	commitBranch("feat/out-of-range", "one")
+	commitBranch("feat/squash-three", "three")
+	squashMerge("feat/squash-three")
+
+	var history strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&history, "commit refs/heads/main\ncommitter Test <test@example.com> %d +0000\ndata 7\nfiller\n", 1700000000+i)
+		if i == 0 {
+			fmt.Fprintln(&history, "from refs/heads/main^0")
+		}
+		content := strconv.Itoa(i)
+		fmt.Fprintf(&history, "M 100644 inline filler.txt\ndata %d\n%s\n\n", len(content), content)
+	}
+	if _, err := runner.runWithInput([]string{"fast-import"}, history.String(), false); err != nil {
 		t.Fatal(err)
 	}
-	commitBranch("feat/squash-two")
-	squashMerge("feat/squash-one")
-	squashMerge("feat/squash-two")
-	commitBranch("feat/squash-three")
-	squashMerge("feat/squash-three")
 
 	logPath := filepath.Join(t.TempDir(), "git-commands.log")
 	gitBin := filepath.Join(t.TempDir(), "recording-git")
@@ -299,22 +309,136 @@ func TestPatchEquivalentBranchesCachesBasePatchIDsByMergeBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.GitBin = gitBin
-	branches, err := runner.PatchEquivalentBranches("main", []string{"feat/squash-one", "feat/squash-two", "feat/squash-three"})
+	want := []string{"feat/squash-one", "feat/squash-two", "feat/squash-three"}
+	candidates := append(slices.Clone(want), "feat/out-of-range")
+	branches, err := runner.PatchEquivalentBranches("main", candidates)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(branches) != 3 {
-		t.Fatalf("PatchEquivalentBranches = %v, want all squash branches", branches)
+	if !slices.Equal(branches, want) {
+		t.Fatalf("PatchEquivalentBranches = %v, want %v", branches, want)
 	}
 	log, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(log), "rev-list "); got != 2 {
-		t.Fatalf("rev-list calls = %d, want 2 for two merge-bases\\n%s", got, log)
+	for command, want := range map[string]int{"rev-list ": 2, "show --stdin ": 1, "patch-id ": 5} {
+		if got := strings.Count(string(log), command); got != want {
+			t.Errorf("%s calls = %d, want %d\n%s", command, got, want, log)
+		}
 	}
-	if got := strings.Count(string(log), "show --format= --patch "); got != 4 {
-		t.Fatalf("base commit patch-id calls = %d, want 4 cached base commits\\n%s", got, log)
+}
+
+func TestBasePatchIDsMatchSingleCommitPatches(t *testing.T) {
+	repo := setupGitRepo(t)
+	runner := &Runner{Dir: repo}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runner.Run(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	writeGitFile(t, repo, "conflict.txt", "common\n")
+	writeGitFile(t, repo, "other-conflict.txt", "another common\n")
+	run("add", ".")
+	run("commit", "-m", "common content")
+	start := run("rev-parse", "HEAD")
+	run("checkout", "-b", "side")
+	writeGitFile(t, repo, "conflict.txt", "side\n")
+	writeGitFile(t, repo, "other-conflict.txt", "another side\n")
+	run("commit", "-am", "side edit")
+	run("checkout", "main")
+	writeGitFile(t, repo, "conflict.txt", "main\n")
+	writeGitFile(t, repo, "other-conflict.txt", "another main\n")
+	run("commit", "-am", "main edit")
+	if _, err := runner.Run("-c", "merge.ff=true", "merge", "side"); err == nil {
+		t.Fatal("expected merge conflict")
+	}
+	writeGitFile(t, repo, "conflict.txt", "resolved\n")
+	writeGitFile(t, repo, "other-conflict.txt", "another resolved\n")
+	run("add", ".")
+	run("commit", "-m", "resolve merge")
+	writeGitFile(t, repo, "binary", "\x00one\x00")
+	writeGitFile(t, repo, "text", "text alongside binary\n")
+	run("add", ".")
+	run("commit", "-m", "binary and text")
+	run("mv", "text", "renamed")
+	run("commit", "-m", "rename")
+	run("commit", "--allow-empty", "-m", "empty")
+	writeGitFile(t, repo, "binary", "\x00two\x00")
+	run("commit", "-am", "binary only")
+	writeGitFile(t, repo, "text", "text after binary\n")
+	run("add", ".")
+	run("commit", "-m", "text after binary")
+
+	state := &patchEquivalenceState{
+		basePatchIDs:   make(map[string]map[string]struct{}),
+		commitPatchIDs: make(map[string]string),
+	}
+	got, err := runner.basePatchIDs("main", start, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]struct{})
+	for _, commit := range strings.Fields(run("rev-list", start+"..main")) {
+		patch, err := runner.diffPatchID("show", "--format=", "--patch", commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if patch != "" {
+			want[patch] = struct{}{}
+			if _, ok := got[patch]; !ok {
+				t.Errorf("missing patch %s for %s", patch, commit)
+			}
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestBasePatchIDsDiscardsPartialResults(t *testing.T) {
+	for _, command := range []string{"show", "patch-id"} {
+		t.Run(command, func(t *testing.T) {
+			repo := setupGitRepo(t)
+			runner := &Runner{Dir: repo}
+			start, err := runner.Run("rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeGitFile(t, repo, "change", "base change\n")
+			if _, err := runner.Run("add", "."); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runner.Run("commit", "-m", "change"); err != nil {
+				t.Fatal(err)
+			}
+			gitBin := filepath.Join(t.TempDir(), "failing-git")
+			script := fmt.Sprintf(`#!/bin/sh
+git "$@" || exit
+if [ "$1" = %s ]; then
+  echo "injected failure after output" >&2
+  exit 1
+fi
+`, command)
+			if err := os.WriteFile(gitBin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			runner.GitBin = gitBin
+			state := &patchEquivalenceState{
+				basePatchIDs:   make(map[string]map[string]struct{}),
+				commitPatchIDs: make(map[string]string),
+			}
+			got, err := runner.basePatchIDs("main", start, state)
+			if got != nil || err == nil || !strings.Contains(err.Error(), "injected failure after output") {
+				t.Fatalf("basePatchIDs = %v, %v, want failure without IDs", got, err)
+			}
+			if len(state.basePatchIDs) != 0 || len(state.commitPatchIDs) != 0 {
+				t.Fatalf("partial IDs were cached: %+v", state)
+			}
+		})
 	}
 }
 
