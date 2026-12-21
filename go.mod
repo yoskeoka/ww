@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/huh v1.0.1
 	github.com/creack/pty v1.1.24
 	github.com/spf13/pflag v1.1.0
-	golang.org/x/term v0.48.0
+	golang.org/x/term v0.49.0
 )
 
 require (
