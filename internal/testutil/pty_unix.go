@@ -24,9 +24,10 @@ type PTYSession struct {
 	pty    *os.File
 	cancel context.CancelFunc
 
-	stderrMu  sync.Mutex
-	stderrBuf bytes.Buffer
-	stdoutBuf *bytes.Buffer
+	stderrMu     sync.Mutex
+	stderrBuf    bytes.Buffer
+	outputOffset int
+	stdoutBuf    *bytes.Buffer
 
 	waitOnce sync.Once
 	waitCh   chan error
@@ -79,11 +80,12 @@ func (s *PTYSession) WriteKeys(keys string) error {
 	return err
 }
 
-// WaitForOutput waits until the PTY-rendered stderr contains text.
+// WaitForOutput waits for text after the previous matched checkpoint.
 func (s *PTYSession) WaitForOutput(text string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		if strings.Contains(s.Stderr(), text) {
+		if index := strings.Index(s.Stderr()[s.outputOffset:], text); index >= 0 {
+			s.outputOffset += index + len(text)
 			return nil
 		}
 		select {

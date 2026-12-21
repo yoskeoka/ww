@@ -91,7 +91,7 @@ All tests may run in parallel. No Docker daemon or container runtime is required
 The PTY smoke harness starts the built `ww` binary with a pseudo-terminal attached to `stdin` and `stderr` and captures `stdout` separately. It sends keys after stable prompt checkpoints with bounded deadlines. The scenarios cover both terminal modes:
 
 - `TERM=dumb` uses accessible numbered prompts to select `quit` and to drive `list -> open`.
-- `TERM=xterm-256color` uses the rendered selector to filter a list with multiple candidates via `/`, select the matching worktree, and complete `list -> open`. Separate sessions exercise quitting with `q` and with Ctrl+C.
+- `TERM=xterm-256color` uses the rendered selector to filter a list with multiple candidates via `/` using both typed input and bracketed paste, select the matching worktree, and complete `list -> open`. Separate sessions exercise quitting with `q` and with Ctrl+C and verify that pressing Enter at the removal confirmation preserves the worktree.
 
 Each scenario must pass the interactive TTY guard and exit successfully. Quitting produces exactly zero stdout bytes. Opening a worktree produces only its selected absolute path followed by a newline. Prompts and terminal control output are captured on the PTY, with no golden snapshots of rendering.
 
