@@ -1,12 +1,14 @@
 package interactive
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/huh"
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 
 	"github.com/yoskeoka/ww/validate"
 )
@@ -44,6 +46,9 @@ func (s *HuhSession) SelectAction() (Action, error) {
 			Value(&action).
 			Height(selectHeightForOptions(len(topLevelActions))),
 	)
+	if errors.Is(err, ErrSessionComplete) {
+		return ActionQuit, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -74,14 +79,14 @@ func (ui *HuhListUI) SelectWorktree(items []WorktreeItem, filter string) (*Workt
 		return nil, filter, err
 	}
 
-	err = runHuhForm(ui.Input, ui.Output,
-		huh.NewSelect[string]().
-			Title("Select worktree").
-			Description("Use arrows or j/k to move, enter to select, / to filter the visible list, q to quit.").
-			Options(worktreeOptions(items, currentFilter, index)...).
-			Value(&selected).
-			Height(selectHeightForVisibleOptions(worktreeBrowserVisibleRows)),
-	)
+	selector := &worktreeSelect{Select: huh.NewSelect[string]().
+		Title("Select worktree").
+		Description("Use arrows or j/k to move, enter to select, / to filter the visible list, q to quit.").
+		Options(worktreeOptions(items, currentFilter, index)...).
+		Value(&selected).
+		Height(selectHeightForVisibleOptions(worktreeBrowserVisibleRows)),
+	}
+	err = runHuhForm(ui.Input, ui.Output, selector)
 	if err != nil {
 		return nil, filter, err
 	}
@@ -225,6 +230,29 @@ func (ui *HuhListUI) ConfirmClean(mode CleanMode, targets []CleanTarget) (bool, 
 	return confirmed, nil
 }
 
+type worktreeSelect struct {
+	*huh.Select[string]
+}
+
+func (s *worktreeSelect) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
+	_, cmd := s.Select.Update(msg)
+	if _, pasted := msg.(tea.PasteMsg); pasted && s.GetFiltering() {
+		// Huh v2.0.3 updates the query on paste but only refilters on key presses.
+		// Send an empty key event before Enter can act on the previous options.
+		_, refresh := s.Select.Update(tea.KeyPressMsg{})
+		cmd = tea.Batch(cmd, refresh)
+	}
+	return s, cmd
+}
+
+func huhTheme(dark bool) *huh.Styles {
+	styles := huh.ThemeCharm(dark)
+	// Use the terminal foreground for unselected labels on both backgrounds.
+	styles.Focused.UnselectedOption = styles.Focused.UnselectedOption.UnsetForeground()
+	styles.Blurred.UnselectedOption = styles.Blurred.UnselectedOption.UnsetForeground()
+	return styles
+}
+
 func runHuhForm(input io.Reader, output io.Writer, fields ...huh.Field) error {
 	groupFields := make([]huh.Field, 0, len(fields))
 	groupFields = append(groupFields, fields...)
@@ -238,10 +266,11 @@ func runHuhForm(input io.Reader, output io.Writer, fields ...huh.Field) error {
 	form := huh.NewForm(huh.NewGroup(groupFields...)).
 		WithInput(input).
 		WithOutput(output).
+		WithTheme(huh.ThemeFunc(huhTheme)).
 		WithKeyMap(keymap)
 
 	if err := form.Run(); err != nil {
-		if err == huh.ErrUserAborted {
+		if errors.Is(err, huh.ErrUserAborted) {
 			return ErrSessionComplete
 		}
 		return err
