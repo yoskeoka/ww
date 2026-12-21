@@ -205,8 +205,9 @@ func newManagerWithOptions(requireRepo bool, sandboxFlag bool) (*worktree.Manage
 			Sandbox:          sandboxMode,
 			RemoteCache:      remoteCache,
 		},
-		RepoDir:   ctx.mainDir,
-		Workspace: ctx.ws,
+		RepoDir:     ctx.mainDir,
+		Workspace:   ctx.ws,
+		SandboxFlag: sandboxFlag,
 	}
 	mgr.ResolveConfig = func(repoPath string) (worktree.Config, error) {
 		cfg, err := loadRepoConfigForSelection(mgr, repoPath)

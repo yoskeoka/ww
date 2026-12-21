@@ -68,8 +68,9 @@ func managerForRepo(base *worktree.Manager, repoName string) (*worktree.Manager,
 				PostRemoveHook:    cfg.PostRemoveHook,
 				Sandbox:           cfg.Sandbox,
 			},
-			RepoDir:   repo.Path,
-			Workspace: base.Workspace,
+			RepoDir:     repo.Path,
+			Workspace:   base.Workspace,
+			SandboxFlag: base.SandboxFlag,
 		}, nil
 	}
 

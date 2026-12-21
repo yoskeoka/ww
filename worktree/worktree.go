@@ -61,6 +61,8 @@ type Manager struct {
 	Config    Config
 	RepoDir   string // absolute path to the main repository
 	Workspace *workspace.Workspace
+	// SandboxFlag records whether the caller explicitly selected --sandbox.
+	SandboxFlag bool
 
 	// ResolveConfig resolves configuration for each repository main root.
 	ResolveConfig func(repoPath string) (Config, error)
@@ -1097,7 +1099,11 @@ func (m *Manager) PreviewRemove(info WorktreeInfo, opts RemoveOpts) (*RemoveResu
 func (m *Manager) submoduleWorktreeRemoveError(worktreePath, branch string, forced bool, err error) error {
 	var retry string
 	if !forced {
-		command := "ww remove"
+		command := "ww"
+		if m.SandboxFlag {
+			command += " --sandbox"
+		}
+		command += " remove"
 		if m.isWorkspaceMode() {
 			for _, repo := range m.Workspace.Repos {
 				if repo.Path == m.RepoDir {

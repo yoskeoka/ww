@@ -2275,6 +2275,36 @@ func TestRemoveForceSubmoduleWorktreeReportsGuidedRemediation(t *testing.T) {
 	}
 }
 
+func TestRemoveSubmoduleRetryPreservesSandbox(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping: integration test")
+	}
+	t.Parallel()
+
+	repo := setupRepo(t)
+	writeConfig(t, path.Dir(repo), `pre_remove_hook = "echo parent-removal-hook-ran"`)
+	branch := "feat/sandbox-retry"
+	out, err := runWW(t, repo, "--sandbox", "create", "-q", branch)
+	if err != nil {
+		t.Fatalf("create sandbox worktree: %v\n%s", err, out)
+	}
+	env := submoduleRemoveRefusalEnv(t, strings.TrimSpace(out))
+
+	out, err = runWWWithEnv(t, repo, env, "--sandbox", "remove", branch)
+	if err == nil || !strings.Contains(out, "ww --sandbox remove --keep-branch --force 'feat/sandbox-retry'") {
+		t.Fatalf("expected a sandboxed retry: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "parent-removal-hook-ran") {
+		t.Fatalf("sandboxed removal discovered the parent config:\n%s", out)
+	}
+
+	out, err = runWWWithEnv(t, repo, env, "remove", branch)
+	if err == nil || !strings.Contains(out, "parent-removal-hook-ran") ||
+		!strings.Contains(out, "ww remove --keep-branch --force 'feat/sandbox-retry'") {
+		t.Fatalf("expected normal config discovery and retry: %v\n%s", err, out)
+	}
+}
+
 func TestRemoveSubmoduleRetryKeepsBranch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping: integration test")
